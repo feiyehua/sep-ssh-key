@@ -28,4 +28,6 @@ Only Face ID requests bring the app forward. If iOS does not open it, unlock the
 
 The agent is designed for trusted processes on the same jailbroken device. It does not treat other processes running as `mobile` as a separate security boundary. Sandbox-confined terminal apps may be unable to open the socket.
 
+The approval popup shows the SSH key name and, when available, the local process that connected to the agent and its parent processes. With agent forwarding, the local process chain does not identify the original remote requester.
+
 On supported jailbroken iOS versions, enable **Return to previous app after approval** under **SSH agent** to switch back after a successful Face ID signature or an explicit rejection. The daemon remembers the app that was in the foreground before it opened SEP SSH Agent. If you switch away from the approval screen, the request expires, or the foreground app cannot be detected, it does not switch apps. Direct-signing keys never switch apps.

@@ -5,6 +5,7 @@ import Foundation
 private final class SigningRequest {
     let data: Data
     let identity: Identity
+    let source: String
     let deadline = DispatchTime.now() + .seconds(30)
     let finished = DispatchSemaphore(value: 0)
 
@@ -13,9 +14,10 @@ private final class SigningRequest {
     var signature: Data?
     var rejected = false
 
-    init(data: Data, identity: Identity) {
+    init(data: Data, identity: Identity, source: String) {
         self.data = data
         self.identity = identity
+        self.source = source
     }
 }
 
@@ -53,7 +55,7 @@ private final class Agent: @unchecked Sendable {
         case 13:
             let blob = try reader.string()
             let data = try reader.string()
-            guard try reader.integer() == 0, reader.isEmpty, 9 + blob.count + data.count <= Wire.maxPacket,
+            guard try reader.integer() == 0, reader.isEmpty,
                   let identity = try Identity.load(in: directory).first(where: { $0.blob == blob }) else { return Wire.failure }
             if !identity.requiresVerification {
                 #if os(iOS)
@@ -91,7 +93,9 @@ private final class Agent: @unchecked Sendable {
     }
 
     private func requestSignature(_ data: Data, identity: Identity, on socket: UnixSocket) -> Data? {
-        let request = SigningRequest(data: data, identity: identity)
+        let source = socket.peerProcessChain()
+        let sourceFits = 13 + identity.blob.count + data.count + source.utf8.count <= Wire.maxPacket
+        let request = SigningRequest(data: data, identity: identity, source: sourceFits ? source : "")
         guard lock.withLock({
             guard pending == nil else { return false }
             pending = request
@@ -131,7 +135,7 @@ private final class Agent: @unchecked Sendable {
     func serveApp(_ socket: UnixSocket) throws {
         guard try socket.peerUID() == geteuid() else { throw AgentError.wrongUser }
         let handshake = DispatchTime.now() + .seconds(1)
-        guard try socket.readPacket(until: handshake) == Data([1]) else { throw AgentError.badPacket }
+        guard try socket.readPacket(until: handshake) == Data([2]) else { throw AgentError.badPacket }
 
         let claim: (SigningRequest, UInt32)? = lock.withLock {
             guard let pending, !pending.claimed else { return nil }
@@ -157,7 +161,8 @@ private final class Agent: @unchecked Sendable {
                 request.finished.signal()
             }
         }
-        try socket.writePacket(Data([1]) + Wire.integer(milliseconds) + Wire.string(request.identity.blob) + request.data,
+        let header = Data([2]) + Wire.integer(milliseconds) + Wire.string(request.identity.blob) + Wire.string(request.source)
+        try socket.writePacket(header + request.data,
                                until: handshake)
         let reply = try socket.readPacket(until: request.deadline)
         if reply.count == 65, reply.first == 1 {
@@ -195,6 +200,33 @@ private final class Agent: @unchecked Sendable {
             }
             return true
         }
+    }
+}
+
+private extension UnixSocket {
+    func peerProcessChain() -> String {
+        var pid: pid_t = 0
+        var length = socklen_t(MemoryLayout<pid_t>.size)
+        guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &length) == 0,
+              length == MemoryLayout<pid_t>.size, pid > 0 else { return "" }
+        let peerPID = pid
+        var chain: [String] = []
+        var visited: Set<pid_t> = []
+        while pid > 1, chain.count < 6, visited.insert(pid).inserted {
+            var process = kinfo_proc()
+            var size = MemoryLayout<kinfo_proc>.size
+            var mib = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+            guard sysctl(&mib, UInt32(mib.count), &process, &size, nil, 0) == 0,
+                  size == MemoryLayout<kinfo_proc>.size, process.kp_proc.p_pid == pid else { break }
+            let name = withUnsafeBytes(of: process.kp_proc.p_comm) { bytes in
+                String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+                    .unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
+            }
+            guard !name.isEmpty else { break }
+            chain.append("\(String(String.UnicodeScalarView(name))) (PID \(pid))")
+            pid = process.kp_eproc.e_ppid
+        }
+        return chain.isEmpty ? "PID \(peerPID) (name unavailable)" : chain.joined(separator: " <- ")
     }
 }
 

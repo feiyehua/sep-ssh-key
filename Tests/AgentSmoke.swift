@@ -55,7 +55,7 @@ enum AgentSmoke {
                 guard group.wait(timeout: deadline) == .success else { test.terminate(); throw AgentError.timedOut }
                 guard test.terminationStatus != 0 else { throw AgentError.badPacket }
                 let socket = try UnixSocket.connect(to: appPath)
-                try socket.writePacket(Data([1]), until: deadline)
+                try socket.writePacket(Data([2]), until: deadline)
                 guard try socket.readPacket(until: deadline) == Data([0]) else { throw AgentError.badPacket }
                 print("Direct key failed closed on macOS without entering the app approval queue")
                 continue
@@ -63,11 +63,14 @@ enum AgentSmoke {
             var claimed = false
             while DispatchTime.now() < deadline {
                 let socket = try UnixSocket.connect(to: appPath)
-                try socket.writePacket(Data([1]), until: deadline)
+                try socket.writePacket(Data([2]), until: deadline)
                 let payload = try socket.readPacket(until: deadline)
                 if payload == Data([0]) { usleep(10_000); continue }
                 var reader = PacketReader(payload)
-                guard try reader.byte() == 1, try reader.integer() > 0, try reader.string() == key.blob else {
+                guard try reader.byte() == 2, try reader.integer() > 0, try reader.string() == key.blob,
+                      let source = String(data: try reader.string(), encoding: .utf8),
+                      source.hasPrefix("ssh-add (PID \(test.processIdentifier)) <- "),
+                      source.contains("(PID \(getpid()))") else {
                     throw AgentError.badPacket
                 }
                 let raw = try p256.signature(for: reader.rest).rawRepresentation
@@ -85,10 +88,10 @@ enum AgentSmoke {
         let deadline = DispatchTime.now() + .seconds(3)
         while DispatchTime.now() < deadline {
             let socket = try UnixSocket.connect(to: appPath)
-            try socket.writePacket(Data([1]), until: deadline)
+            try socket.writePacket(Data([2]), until: deadline)
             let payload = try socket.readPacket(until: deadline)
             if payload == Data([0]) { usleep(10_000); continue }
-            guard payload.first == 1 else { throw AgentError.badPacket }
+            guard payload.first == 2 else { throw AgentError.badPacket }
             try socket.writePacket(Data([2]), until: deadline)
             rejected.waitUntilExit()
             guard rejected.terminationStatus != 0 else { throw AgentError.badPacket }

@@ -1,4 +1,3 @@
-import CryptoKit
 import LocalAuthentication
 import SwiftUI
 import UserNotifications
@@ -7,6 +6,7 @@ private struct Approval: Sendable {
     let socket: UnixSocket
     let data: Data
     let blob: Data
+    let source: String
     let deadline: DispatchTime
 
     static func next() throws -> Self? {
@@ -14,15 +14,16 @@ private struct Approval: Sendable {
         guard try socket.peerUID() == geteuid() else { throw AgentError.wrongUser }
         let start = DispatchTime.now()
         let handshake = start + .seconds(1)
-        try socket.writePacket(Data([1]), until: handshake)
+        try socket.writePacket(Data([2]), until: handshake)
         let payload = try socket.readPacket(until: handshake)
         if payload == Data([0]) { return nil }
         var reader = PacketReader(payload)
-        guard try reader.byte() == 1 else { throw AgentError.badPacket }
+        guard try reader.byte() == 2 else { throw AgentError.badPacket }
         let milliseconds = try reader.integer()
         guard milliseconds <= 30_000 else { throw AgentError.badPacket }
         let blob = try reader.string()
-        return Self(socket: socket, data: reader.rest, blob: blob, deadline: start + .milliseconds(Int(milliseconds)))
+        guard let source = String(data: try reader.string(), encoding: .utf8) else { throw AgentError.badPacket }
+        return Self(socket: socket, data: reader.rest, blob: blob, source: source, deadline: start + .milliseconds(Int(milliseconds)))
     }
 
     var expired: Bool { DispatchTime.now() >= deadline || socket.disconnected }
@@ -57,6 +58,7 @@ private struct ApprovalView: View {
     @Environment(\.openURL) private var openURL
     @State private var identities: [Identity] = []
     @State private var request: Approval?
+    @State private var showApproval = false
     @State private var context: LAContext?
     @State private var processing = false
     @State private var adding = false
@@ -101,13 +103,6 @@ private struct ApprovalView: View {
                     Text(status)
                     if let latestSigningError {
                         Text(latestSigningError).foregroundStyle(.red).textSelection(.enabled)
-                    }
-                    if let request, let identity = identities.first(where: { $0.blob == request.blob }), identity.requiresVerification {
-                        Text(identity.comment).font(.headline)
-                        Text(Data(SHA256.hash(data: request.data)).base64EncodedString())
-                            .font(.footnote.monospaced())
-                        Button("Sign with Face ID") { sign(identity, request: request) }.disabled(processing)
-                        Button("Reject", role: .destructive) { finish(nil, status: "Request rejected.", rejected: true) }
                     }
                     Toggle("Return to previous app after approval", isOn: Binding(
                         get: { returnToPreviousApp }, set: setReturnToPreviousApp
@@ -161,6 +156,24 @@ private struct ApprovalView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(presentedError ?? "")
+        }
+        .alert("Approve SSH signature?", isPresented: $showApproval, presenting: request) { request in
+            Button("Reject", role: .cancel) {
+                guard self.request?.socket === request.socket else { return }
+                finish(nil, status: "Request rejected.", rejected: true)
+            }
+            Button("Sign with Face ID") {
+                guard self.request?.socket === request.socket else { return }
+                if let identity = identities.first(where: { $0.blob == request.blob && $0.requiresVerification }) {
+                    sign(identity, request: request)
+                } else {
+                    finish(nil, status: "The requested key no longer exists.")
+                }
+            }
+        } message: { request in
+            let key = identities.first(where: { $0.blob == request.blob })?.comment ?? "Unknown"
+            let source = request.source.isEmpty ? "Unknown" : request.source
+            Text("Key: \(key)\nLocal process and parents: \(source)")
         }
         .task(id: phase) {
             if phase == .active {
@@ -234,14 +247,15 @@ private struct ApprovalView: View {
             latestSigningError = try? String(contentsOf: AgentPaths.signingError(), encoding: .utf8)
             if let request, request.expired {
                 finish(nil, status: "SSH request expired.")
-            } else if request == nil, !processing {
+            } else if request == nil, !processing, !adding, editing == nil, removing == nil, presentedError == nil {
                 do {
                     let next = try await Task.detached { try Approval.next() }.value
                     if Task.isCancelled { return }
                     if let next {
                         request = next
                         if identities.contains(where: { $0.blob == next.blob && $0.requiresVerification }) {
-                            status = "Approve only a request you just initiated."
+                            status = "Waiting for SSH approval."
+                            showApproval = true
                         } else { finish(nil, status: "The requested key no longer exists.") }
                     } else if status == "Connecting to the SSH agent." || status == "Cannot reach the SSH agent." {
                         status = "Waiting for SSH requests."
@@ -278,6 +292,7 @@ private struct ApprovalView: View {
 
     private func finish(_ signature: Data?, status message: String, rejected: Bool = false) {
         guard let request else { return }
+        showApproval = false
         self.request = nil
         context?.invalidate()
         context = nil
