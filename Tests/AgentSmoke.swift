@@ -80,5 +80,22 @@ enum AgentSmoke {
             guard test.terminationStatus == 0 else { throw AgentError.badPacket }
             print("OpenSSH verified \(key.comment)")
         }
+
+        let rejected = try sshAdd(["-T", directory + "/p256.pub"])
+        let deadline = DispatchTime.now() + .seconds(3)
+        while DispatchTime.now() < deadline {
+            let socket = try UnixSocket.connect(to: appPath)
+            try socket.writePacket(Data([1]), until: deadline)
+            let payload = try socket.readPacket(until: deadline)
+            if payload == Data([0]) { usleep(10_000); continue }
+            guard payload.first == 1 else { throw AgentError.badPacket }
+            try socket.writePacket(Data([2]), until: deadline)
+            rejected.waitUntilExit()
+            guard rejected.terminationStatus != 0 else { throw AgentError.badPacket }
+            print("Explicit app rejection returned an OpenSSH failure")
+            return
+        }
+        rejected.terminate()
+        throw AgentError.timedOut
     }
 }

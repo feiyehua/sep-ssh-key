@@ -29,6 +29,10 @@ enum AgentPaths {
     static func signingError(in directory: String = directory) -> URL {
         URL(fileURLWithPath: directory + "/last-signing-error.txt")
     }
+
+    static func returnToPreviousApp(in directory: String = directory) -> URL {
+        URL(fileURLWithPath: directory + "/return-to-previous-app")
+    }
 }
 
 enum KeyAlgorithm: String, Codable, Sendable {

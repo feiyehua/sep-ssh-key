@@ -27,8 +27,8 @@ private struct Approval: Sendable {
 
     var expired: Bool { DispatchTime.now() >= deadline || socket.disconnected }
 
-    func reply(_ signature: Data?) throws {
-        let packet = signature.map { Data([1]) + $0 } ?? Data([0])
+    func reply(_ signature: Data?, rejected: Bool) throws {
+        let packet = signature.map { Data([1]) + $0 } ?? Data([rejected ? 2 : 0])
         try socket.writePacket(packet, until: min(deadline, .now() + .seconds(1)))
     }
 }
@@ -69,6 +69,7 @@ private struct ApprovalView: View {
     @State private var presentedError: String?
     @State private var notificationStatus = "Not checked."
     @State private var checkingNotifications = false
+    @State private var returnToPreviousApp = false
 
     var body: some View {
         NavigationStack {
@@ -106,8 +107,11 @@ private struct ApprovalView: View {
                         Text(Data(SHA256.hash(data: request.data)).base64EncodedString())
                             .font(.footnote.monospaced())
                         Button("Sign with Face ID") { sign(identity, request: request) }.disabled(processing)
-                        Button("Reject", role: .destructive) { finish(nil, status: "Request rejected.") }
+                        Button("Reject", role: .destructive) { finish(nil, status: "Request rejected.", rejected: true) }
                     }
+                    Toggle("Return to previous app after approval", isOn: Binding(
+                        get: { returnToPreviousApp }, set: setReturnToPreviousApp
+                    ))
                 }
                 Section("Notifications") {
                     Text(notificationStatus).textSelection(.enabled)
@@ -160,11 +164,27 @@ private struct ApprovalView: View {
         }
         .task(id: phase) {
             if phase == .active {
+                returnToPreviousApp = FileManager.default.fileExists(atPath: AgentPaths.returnToPreviousApp().path)
                 update { try Signer.export(Identity.load()) }
                 checkNotifications()
                 await poll()
             }
             if phase == .background { finish(nil, status: "Request canceled.") }
+        }
+    }
+
+    private func setReturnToPreviousApp(_ enabled: Bool) {
+        let setting = AgentPaths.returnToPreviousApp()
+        do {
+            if enabled {
+                try AgentPaths.prepareDirectory(AgentPaths.directory)
+                try Data().write(to: setting, options: .atomic)
+            } else if FileManager.default.fileExists(atPath: setting.path) {
+                try FileManager.default.removeItem(at: setting)
+            }
+            returnToPreviousApp = enabled
+        } catch {
+            presentedError = error.localizedDescription
         }
     }
 
@@ -256,13 +276,13 @@ private struct ApprovalView: View {
         }
     }
 
-    private func finish(_ signature: Data?, status message: String) {
+    private func finish(_ signature: Data?, status message: String, rejected: Bool = false) {
         guard let request else { return }
         self.request = nil
         context?.invalidate()
         context = nil
         do {
-            try request.reply(signature)
+            try request.reply(signature, rejected: rejected)
             status = message
         } catch {
             status = "SSH request ended."

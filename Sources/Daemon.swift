@@ -11,6 +11,7 @@ private final class SigningRequest {
     // Both fields are protected by Agent.lock.
     var claimed = false
     var signature: Data?
+    var rejected = false
 
     init(data: Data, identity: Identity) {
         self.data = data
@@ -76,8 +77,7 @@ private final class Agent: @unchecked Sendable {
                 return Wire.failure
                 #endif
             }
-            guard let raw = requestSignature(data, identity: identity, on: socket) else { return Wire.failure }
-            return try Wire.verifiedReply(raw, for: data, identity: identity)
+            return requestSignature(data, identity: identity, on: socket) ?? Wire.failure
         default:
             return Wire.failure
         }
@@ -99,11 +99,30 @@ private final class Agent: @unchecked Sendable {
         }) else { return nil }
         defer { lock.withLock { pending = nil } }
 
-        if let launcher { openApp(using: launcher) }
+        var previousApp: String?
+        if let launcher {
+            #if os(iOS)
+            if FileManager.default.fileExists(atPath: AgentPaths.returnToPreviousApp(in: directory).path),
+               let current = frontmostApplication(), current != AgentPaths.bundleID, current != "com.apple.springboard" {
+                previousApp = current
+            }
+            #endif
+            if !openApp(AgentPaths.bundleID, using: launcher) { previousApp = nil }
+        }
         while DispatchTime.now() < request.deadline, !socket.disconnected {
             let check = min(request.deadline, .now() + .milliseconds(250))
             if request.finished.wait(timeout: check) == .success {
-                return lock.withLock { request.signature }
+                guard !socket.disconnected, DispatchTime.now() < request.deadline else { return nil }
+                let (signature, rejected) = lock.withLock { (request.signature, request.rejected) }
+                let reply = signature.flatMap { try? Wire.verifiedReply($0, for: data, identity: identity) }
+                #if os(iOS)
+                if reply != nil || rejected, let previousApp, let launcher,
+                   FileManager.default.fileExists(atPath: AgentPaths.returnToPreviousApp(in: directory).path),
+                   frontmostApplication() == AgentPaths.bundleID {
+                    _ = openApp(previousApp, using: launcher)
+                }
+                #endif
+                return reply
             }
         }
         return nil
@@ -129,10 +148,12 @@ private final class Agent: @unchecked Sendable {
         }
 
         var signature: Data?
+        var rejected = false
         defer {
             lock.withLock {
                 guard pending === request, DispatchTime.now() < request.deadline else { return }
                 request.signature = signature
+                request.rejected = rejected
                 request.finished.signal()
             }
         }
@@ -142,18 +163,19 @@ private final class Agent: @unchecked Sendable {
         if reply.count == 65, reply.first == 1 {
             signature = Data(reply.dropFirst())
         }
+        rejected = reply == Data([2])
     }
 
-    private func openApp(using launcher: String) {
+    private func openApp(_ bundleID: String, using launcher: String) -> Bool {
         lock.withLock {
-            guard appLaunchPID == 0 else { return }
-            let args = [launcher, "--bundleid", AgentPaths.bundleID].map { value in
+            guard appLaunchPID == 0 else { return false }
+            let args = [launcher, "--bundleid", bundleID].map { value in
                 value.withCString { strdup($0) }
             }
             defer { args.forEach { free($0) } }
             guard args.allSatisfy({ $0 != nil }) else {
                 NSLog("uiopen arguments could not be allocated")
-                return
+                return false
             }
             var arguments = args + [nil]
             var environment: [UnsafeMutablePointer<CChar>?] = [nil]
@@ -161,7 +183,7 @@ private final class Agent: @unchecked Sendable {
             let status = posix_spawn(&pid, launcher, nil, nil, &arguments, &environment)
             guard status == 0 else {
                 NSLog("uiopen failed to start: %d", status)
-                return
+                return false
             }
             let child = pid
             appLaunchPID = pid
@@ -171,9 +193,25 @@ private final class Agent: @unchecked Sendable {
                 if status != 0 { NSLog("uiopen exited with wait status %d", status) }
                 self.lock.withLock { self.appLaunchPID = 0 }
             }
+            return true
         }
     }
 }
+
+#if os(iOS)
+private let frontmostApplicationAPI: (@convention(c) () -> Unmanaged<CFString>?)? = {
+    let path = "/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices"
+    guard let framework = dlopen(path, RTLD_LAZY),
+          let symbol = dlsym(framework, "SBSCopyFrontmostApplicationDisplayIdentifier") else { return nil }
+    return unsafeBitCast(symbol, to: (@convention(c) () -> Unmanaged<CFString>?).self)
+}()
+
+private func frontmostApplication() -> String? {
+    guard let id = frontmostApplicationAPI?()?.takeRetainedValue() else { return nil }
+    let value = id as String
+    return value.isEmpty ? nil : value
+}
+#endif
 
 private func listen(_ socket: UnixSocket, capacity: Int, handler: @escaping (UnixSocket) throws -> Void) -> DispatchSourceRead {
     let queue = DispatchQueue(label: "org.local.sepsshagent.accept")
@@ -196,6 +234,16 @@ private func listen(_ socket: UnixSocket, capacity: Int, handler: @escaping (Uni
 enum Daemon {
     static func main() throws {
         let args = Array(CommandLine.arguments.dropFirst())
+        #if os(iOS)
+        if args == ["--frontmost"] {
+            guard let id = frontmostApplication() else {
+                fputs("SpringBoard did not return a frontmost application\n", stderr)
+                exit(1)
+            }
+            print(id)
+            return
+        }
+        #endif
         guard args.count <= 2 else {
             fputs("usage: sepsshagentd [state-directory [uiopen-path]]\n", stderr)
             exit(2)
