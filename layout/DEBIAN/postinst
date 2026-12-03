@@ -1,0 +1,7 @@
+#!/var/jb/bin/sh
+set -eu
+
+if [ "$1" = configure ]; then
+    /var/jb/usr/bin/uicache -p /var/jb/Applications/SEPSSHAgent.app
+    /var/jb/usr/bin/launchctl bootstrap system /var/jb/Library/LaunchDaemons/org.local.sepsshagent.daemon.plist
+fi

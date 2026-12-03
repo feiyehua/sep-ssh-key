@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>org.local.sepsshagent.daemon</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/var/jb/usr/libexec/sepsshagentd</string>
+        <string>/var/mobile/Library/SEPSSHAgent</string>
+        <string>/var/jb/usr/bin/uiopen</string>
+    </array>
+    <key>UserName</key><string>mobile</string>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><true/>
+</dict>
+</plist>
