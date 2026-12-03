@@ -1,6 +1,6 @@
 # SEP SSH Agent
 
-iOS 16+ rootless jailbreak package. The SwiftUI app creates a Secure Enclave P-256 key, publishes only the SSH public key, and approves individual signature requests with Face ID. The independent `launchd` service runs as `mobile` and keeps the OpenSSH socket available when the app is closed. It never loads the private key.
+iOS 16+ rootless jailbreak package. The SwiftUI app manages Secure Enclave P-256 keys. Only device-bound key representations are stored in the shared Keychain access group. The `launchd` service runs as `mobile` and signs with Secure Enclave only for keys created without Face ID. Face ID remains enforced by Secure Enclave for the other keys.
 
 ## Build and install
 
@@ -12,14 +12,18 @@ make package FINALPACKAGE=1
 
 Remove the old TrollStore prototype first if it is installed, to avoid two apps registering the same bundle ID. Open the resulting `.deb` in Sileo. The package registers the app and starts the agent; no separate installation or terminal app is required. `make ipa FINALPACKAGE=1` is available for testing App launch and key creation in TrollStore only; it does not install the `launchd` service. Do not install both packages together.
 
-Open SEP SSH Agent and tap **Create or load SSH key**. Use any existing terminal that runs the device's OpenSSH as `mobile` and can access the local Unix socket:
+Open SEP SSH Agent and tap **Add SSH Key**. Choose a comment and whether to require Face ID. The signing policy cannot be changed after creation. Long-press a key to edit its comment, copy the public key, or delete it. Upgrades retain the existing P-256 key and its Face ID policy.
+
+Use any existing terminal that runs the device's OpenSSH as `mobile` and can access the local Unix socket:
 
 ```sh
 export SSH_AUTH_SOCK=/var/mobile/Library/SEPSSHAgent/agent.sock
 ssh-add -l
-ssh-add -T /var/mobile/Library/SEPSSHAgent/identity.pub
+ssh-add -L
 ```
 
-`ssh-add -l` lists the key without prompting. `ssh-add -T` tests signing without connecting to a remote host. The daemon asks `uiopen` to bring the app forward; if iOS does not open it, unlock the phone and open it manually within 30 seconds. Tap **Sign with Face ID** to approve. Canceling, rejecting or timing out returns a failure to OpenSSH.
+`ssh-add -l` lists fingerprints and `ssh-add -L` prints public keys. The app exports each key as a `.pub` file under `/var/mobile/Library/SEPSSHAgent`, with the file name shown below the fingerprint. `ssh-add -T path/to/a-public-key.pub` tests signing without connecting to a remote host.
+
+Only Face ID requests bring the app forward. If iOS does not open it, unlock the phone and open it manually within 30 seconds. For direct keys, the daemon signs without opening the app and returns the signature only after iOS accepts a Time Sensitive local notification for SEP SSH Agent. Enable Notifications and Time Sensitive Alerts in iOS Settings. The most recent direct-signing failure appears in the app's SSH agent section and in `last-signing-error.txt` in the agent directory. No network push service is used.
 
 The agent is designed for trusted processes on the same jailbroken device. It does not treat other processes running as `mobile` as a separate security boundary. Sandbox-confined terminal apps may be unable to open the socket.

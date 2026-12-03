@@ -1,10 +1,12 @@
 import CryptoKit
 import LocalAuthentication
 import SwiftUI
+import UserNotifications
 
 private struct Approval: Sendable {
     let socket: UnixSocket
     let data: Data
+    let blob: Data
     let deadline: DispatchTime
 
     static func next() throws -> Self? {
@@ -19,7 +21,8 @@ private struct Approval: Sendable {
         guard try reader.byte() == 1 else { throw AgentError.badPacket }
         let milliseconds = try reader.integer()
         guard milliseconds <= 30_000 else { throw AgentError.badPacket }
-        return Self(socket: socket, data: Data(payload.dropFirst(5)), deadline: start + .milliseconds(Int(milliseconds)))
+        let blob = try reader.string()
+        return Self(socket: socket, data: reader.rest, blob: blob, deadline: start + .milliseconds(Int(milliseconds)))
     }
 
     var expired: Bool { DispatchTime.now() >= deadline || socket.disconnected }
@@ -32,72 +35,180 @@ private struct Approval: Sendable {
 
 @main
 struct SEPSSHApp: App {
+    @UIApplicationDelegateAdaptor(NotificationDelegate.self) private var notifications
     var body: some Scene {
         WindowGroup { ApprovalView() }
     }
 }
 
+final class NotificationDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        return true
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .list, .sound]
+    }
+}
+
 private struct ApprovalView: View {
     @Environment(\.scenePhase) private var phase
-    @State private var fingerprint: String?
+    @State private var identities: [Identity] = []
     @State private var request: Approval?
     @State private var context: LAContext?
-    @State private var status = "Publish a Secure Enclave key to get started."
+    @State private var processing = false
+    @State private var adding = false
+    @State private var editing: Identity?
+    @State private var removing: Identity?
+    @State private var comment = ""
+    @State private var requiresVerification = true
+    @State private var status = "Connecting to the SSH agent."
+    @State private var latestSigningError: String?
+    @State private var presentedError: String?
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Secure Enclave key") {
-                    if let fingerprint {
-                        Text(fingerprint).font(.footnote.monospaced()).textSelection(.enabled)
-                    } else {
-                        Button("Create or load SSH key", action: publish)
+                Section("SSH keys") {
+                    ForEach(identities) { identity in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(identity.comment).font(.headline)
+                            Text("P-256 (Secure Enclave)").font(.subheadline)
+                            Text(identity.requiresVerification ? "Face ID required" : "Direct signing · Time Sensitive alerts")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Text(identity.fingerprint).font(.footnote.monospaced()).textSelection(.enabled)
+                            Text(identity.exportURL.lastPathComponent).font(.caption.monospaced()).textSelection(.enabled)
+                        }
+                        .contextMenu {
+                            Button("Copy Public Key") { UIPasteboard.general.string = identity.authorizedKey }
+                            Button("Edit Comment") { comment = identity.comment; editing = identity }
+                            Button("Delete Key", role: .destructive) { removing = identity }
+                        }
                     }
+                    Button("Add SSH Key") {
+                        comment = ""
+                        requiresVerification = true
+                        adding = true
+                    }
+                    .disabled(identities.count >= Identity.limit)
                 }
                 Section("SSH agent") {
                     Text(status)
-                    if let request {
+                    if let latestSigningError {
+                        Text(latestSigningError).foregroundStyle(.red).textSelection(.enabled)
+                    }
+                    if identities.contains(where: { !$0.requiresVerification }) {
+                        Button("Check notification permissions") {
+                            Task {
+                                do {
+                                    try await Signer.checkNotifications(requestPermission: true)
+                                    status = "Time Sensitive notifications enabled."
+                                } catch { presentedError = error.localizedDescription }
+                            }
+                        }
+                    }
+                    if let request, let identity = identities.first(where: { $0.blob == request.blob }), identity.requiresVerification {
+                        Text(identity.comment).font(.headline)
                         Text(Data(SHA256.hash(data: request.data)).base64EncodedString())
                             .font(.footnote.monospaced())
-                        Button("Sign with Face ID", action: sign).disabled(context != nil)
+                        Button("Sign with Face ID") { sign(identity, request: request) }.disabled(processing)
                         Button("Reject", role: .destructive) { finish(nil, status: "Request rejected.") }
                     }
                 }
             }
             .navigationTitle("SEP SSH Agent")
         }
+        .sheet(isPresented: $adding) {
+            NavigationStack {
+                Form {
+                    TextField("Comment", text: $comment)
+                    LabeledContent("Algorithm", value: "P-256 (Secure Enclave)")
+                    Toggle("Require Face ID", isOn: $requiresVerification)
+                    if !requiresVerification {
+                        Text("Anyone with access to the agent socket can use this key. Each signature requires a Time Sensitive notification.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .disabled(processing)
+                .navigationTitle("New SSH Key")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { adding = false }.disabled(processing) }
+                    ToolbarItem(placement: .confirmationAction) { Button("Create", action: create).disabled(processing) }
+                }
+                .interactiveDismissDisabled(processing)
+            }
+        }
+        .alert("Edit Comment", isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
+            TextField("Comment", text: $comment)
+            Button("Save") { if let editing { update { try Signer.rename(editing.id, comment: comment) } } }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert("Delete SSH key?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
+            Button("Delete", role: .destructive) { if let removing { update { try Signer.delete(removing.id) } } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This permanently removes the private key from this device.")
+        }
+        .alert("SEP SSH Agent", isPresented: Binding(get: { presentedError != nil }, set: { if !$0 { presentedError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(presentedError ?? "")
+        }
         .task(id: phase) {
             if phase == .active {
-                if fingerprint == nil, FileManager.default.fileExists(atPath: AgentPaths.publicKey().path) {
-                    publish()
-                }
+                update { try Signer.export(Identity.load()) }
                 await poll()
             }
             if phase == .background { finish(nil, status: "Request canceled.") }
         }
     }
 
-    private func publish() {
+    private func update(_ mutation: () throws -> Void) {
         do {
-            fingerprint = try Signer.publishIdentity()
-            status = "Key ready. Waiting for the SSH agent."
+            try mutation()
+            identities = try Identity.load()
         } catch {
-            status = "Key setup failed: \(error)"
+            presentedError = error.localizedDescription
+        }
+    }
+
+    private func create() {
+        let remark = comment
+        let verify = requiresVerification
+        processing = true
+        Task { @MainActor in
+            defer { processing = false }
+            do {
+                try Signer.create(comment: remark, requiresVerification: verify)
+                identities = try Identity.load()
+                adding = false
+                if !verify {
+                    do { try await Signer.checkNotifications(requestPermission: true) }
+                    catch { presentedError = "Key created. \(error.localizedDescription)" }
+                }
+            } catch {
+                adding = false
+                presentedError = "Could not create key: \(error.localizedDescription)"
+            }
         }
     }
 
     private func poll() async {
         while !Task.isCancelled {
+            latestSigningError = try? String(contentsOf: AgentPaths.signingError(), encoding: .utf8)
             if let request, request.expired {
                 finish(nil, status: "SSH request expired.")
-            } else if fingerprint != nil, request == nil {
+            } else if request == nil, !processing {
                 do {
                     let next = try await Task.detached { try Approval.next() }.value
                     if Task.isCancelled { return }
                     if let next {
                         request = next
-                        status = "Approve only a request you just initiated."
-                    } else if status == "Key ready. Waiting for the SSH agent." || status == "Cannot reach the SSH agent." {
+                        if identities.contains(where: { $0.blob == next.blob && $0.requiresVerification }) {
+                            status = "Approve only a request you just initiated."
+                        } else { finish(nil, status: "The requested key no longer exists.") }
+                    } else if status == "Connecting to the SSH agent." || status == "Cannot reach the SSH agent." {
                         status = "Waiting for SSH requests."
                     }
                 } catch {
@@ -109,21 +220,23 @@ private struct ApprovalView: View {
         }
     }
 
-    private func sign() {
-        guard let request, !request.expired, context == nil, phase == .active else { return }
+    private func sign(_ identity: Identity, request: Approval) {
+        guard identity.requiresVerification, !request.expired, !processing, phase == .active else { return }
         let authentication = LAContext()
         authentication.localizedReason = "Approve this SSH signature"
         authentication.localizedFallbackTitle = ""
         authentication.touchIDAuthenticationAllowableReuseDuration = 0
         context = authentication
+        processing = true
         Task { @MainActor in
-            let result = await Task.detached {
-                Result { try Signer.signature(for: request.data, context: authentication) }
-            }.value
-            guard context === authentication else { return }
-            switch result {
-            case .success(let signature): finish(signature, status: "SSH signature sent.")
-            case .failure(let error): finish(nil, status: "Signing failed: \(error.localizedDescription)")
+            defer { processing = false }
+            do {
+                let signature = try await Task.detached { try Signer.sign(request.data, with: identity, context: authentication) }.value
+                guard self.request?.socket === request.socket, !request.expired else { return }
+                finish(signature, status: "SSH signature sent.")
+            } catch {
+                guard self.request?.socket === request.socket else { return }
+                finish(nil, status: "Signing failed: \(error.localizedDescription)")
             }
         }
     }

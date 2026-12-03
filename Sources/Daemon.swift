@@ -4,6 +4,7 @@ import Foundation
 
 private final class SigningRequest {
     let data: Data
+    let identity: Identity
     let deadline = DispatchTime.now() + .seconds(30)
     let finished = DispatchSemaphore(value: 0)
 
@@ -11,7 +12,10 @@ private final class SigningRequest {
     var claimed = false
     var signature: Data?
 
-    init(data: Data) { self.data = data }
+    init(data: Data, identity: Identity) {
+        self.data = data
+        self.identity = identity
+    }
 }
 
 private final class Agent: @unchecked Sendable {
@@ -40,34 +44,54 @@ private final class Agent: @unchecked Sendable {
         var reader = PacketReader(packet)
         switch try reader.byte() {
         case 11 where reader.isEmpty:
-            guard let identity = loadIdentity() else { return Data([12]) + Wire.integer(0) }
-            return Data([12]) + Wire.integer(1) + Wire.string(identity.blob) + Wire.string(Wire.comment)
+            let identities = try Identity.load(in: directory)
+            guard identities.count <= Identity.limit else { throw AgentError.badPacket }
+            return identities.reduce(into: Data([12]) + Wire.integer(UInt32(identities.count))) { result, identity in
+                result += Wire.string(identity.blob) + Wire.string(identity.comment)
+            }
         case 13:
             let blob = try reader.string()
             let data = try reader.string()
-            guard try reader.integer() == 0, reader.isEmpty,
-                  let identity = loadIdentity(), identity.blob == blob,
-                  let raw = requestSignature(data, on: socket),
-                  let signature = try? P256.Signing.ECDSASignature(rawRepresentation: raw),
-                  identity.key.isValidSignature(signature, for: data) else { return Wire.failure }
-            return Wire.signatureReply(signature)
+            guard try reader.integer() == 0, reader.isEmpty, 9 + blob.count + data.count <= Wire.maxPacket,
+                  let identity = try Identity.load(in: directory).first(where: { $0.blob == blob }) else { return Wire.failure }
+            if !identity.requiresVerification {
+                #if os(iOS)
+                do {
+                    if let error = SEPCheckSignatureNotification(AgentPaths.bundleID, nil) {
+                        return directFailure(error, for: identity)
+                    }
+                    guard !socket.disconnected else { return Wire.failure }
+                    let raw = try Signer.sign(data, with: identity, context: nil)
+                    let reply = try Wire.verifiedReply(raw, for: data, identity: identity)
+                    guard !socket.disconnected else { return Wire.failure }
+                    if let error = SEPCheckSignatureNotification(AgentPaths.bundleID, "\(identity.comment) · \(identity.fingerprint)") {
+                        return directFailure(error, for: identity)
+                    }
+                    try? FileManager.default.removeItem(at: AgentPaths.signingError(in: directory))
+                    return reply
+                } catch {
+                    return directFailure(error.localizedDescription, for: identity)
+                }
+                #else
+                return Wire.failure
+                #endif
+            }
+            guard let raw = requestSignature(data, identity: identity, on: socket) else { return Wire.failure }
+            return try Wire.verifiedReply(raw, for: data, identity: identity)
         default:
             return Wire.failure
         }
     }
 
-    private func loadIdentity() -> (blob: Data, key: P256.Signing.PublicKey)? {
-        guard let line = try? String(contentsOf: AgentPaths.publicKey(in: directory), encoding: .utf8),
-              line.utf8.count <= 512 else { return nil }
-        let fields = line.split(whereSeparator: \.isWhitespace)
-        guard fields.count >= 2, fields[0] == Wire.algorithm,
-              let blob = Data(base64Encoded: String(fields[1])),
-              let key = try? Wire.publicKey(from: blob) else { return nil }
-        return (blob, key)
+    private func directFailure(_ reason: String, for identity: Identity) -> Data {
+        let message = "Direct signing failed for \(identity.comment): \(reason)"
+        NSLog("%@", message)
+        try? message.write(to: AgentPaths.signingError(in: directory), atomically: true, encoding: .utf8)
+        return Wire.failure
     }
 
-    private func requestSignature(_ data: Data, on socket: UnixSocket) -> Data? {
-        let request = SigningRequest(data: data)
+    private func requestSignature(_ data: Data, identity: Identity, on socket: UnixSocket) -> Data? {
+        let request = SigningRequest(data: data, identity: identity)
         guard lock.withLock({
             guard pending == nil else { return false }
             pending = request
@@ -112,7 +136,8 @@ private final class Agent: @unchecked Sendable {
                 request.finished.signal()
             }
         }
-        try socket.writePacket(Data([1]) + Wire.integer(milliseconds) + request.data, until: handshake)
+        try socket.writePacket(Data([1]) + Wire.integer(milliseconds) + Wire.string(request.identity.blob) + request.data,
+                               until: handshake)
         let reply = try socket.readPacket(until: request.deadline)
         if reply.count == 65, reply.first == 1 {
             signature = Data(reply.dropFirst())

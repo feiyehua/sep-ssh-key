@@ -8,14 +8,17 @@ SHARED := Sources/Wire.swift Sources/UnixSocket.swift
 
 APPLICATION_NAME := SEPSSHAgent
 SEPSSHAgent_FILES := $(SHARED) App/ApprovalApp.swift App/Signer.swift
-SEPSSHAgent_FRAMEWORKS := UIKit SwiftUI CryptoKit LocalAuthentication Security
+SEPSSHAgent_FRAMEWORKS := UIKit SwiftUI CryptoKit LocalAuthentication Security UserNotifications
 SEPSSHAgent_RESOURCE_FILES := Packaging/Info.plist
 SEPSSHAgent_CODESIGN_FLAGS := -SPackaging/Entitlements.plist
 SEPSSHAgent_LDFLAGS := -Wl,-ld_classic,-no_fixup_chains
 
 TOOL_NAME := sepsshagentd
-sepsshagentd_FILES := $(SHARED) Sources/Daemon.swift
-sepsshagentd_FRAMEWORKS := Foundation CryptoKit
+sepsshagentd_FILES := $(SHARED) Sources/Daemon.swift App/Signer.swift Sources/DaemonNotifications.m
+sepsshagentd_FRAMEWORKS := Foundation CryptoKit LocalAuthentication Security UserNotifications
+sepsshagentd_CFLAGS := -fobjc-arc
+sepsshagentd_SWIFT_BRIDGING_HEADER := Sources/DaemonNotifications.h
+sepsshagentd_CODESIGN_FLAGS := -SPackaging/DaemonEntitlements.plist
 sepsshagentd_INSTALL_PATH := /usr/libexec
 sepsshagentd_LDFLAGS := -Wl,-ld_classic,-no_fixup_chains
 
