@@ -117,9 +117,9 @@ enum Signer {
         return try key.signature(for: data).rawRepresentation
     }
 
-    static func checkNotifications(requestPermission: Bool = false) async throws {
+    static func checkNotifications(requestPermission: Bool = false, test: Bool = false) async throws {
         let center = UNUserNotificationCenter.current()
-        let granted = requestPermission ? try await center.requestAuthorization(options: [.alert, .sound]) : nil
+        let granted = requestPermission ? try await center.requestAuthorization(options: [.alert, .sound, .badge]) : nil
         let settings = await center.notificationSettings()
         guard settings.authorizationStatus == .authorized else {
             let response = granted.map { $0 ? " Permission request returned granted." : " Permission request returned not granted." } ?? ""
@@ -137,6 +137,14 @@ enum Signer {
             throw Failure.notificationSettings("Notifications are authorized, but iOS does not expose Time Sensitive Alerts for this app registration.")
         default:
             throw Failure.notificationSettings("Notifications are authorized, but Time Sensitive Alerts are off.")
+        }
+        if test {
+            let content = UNMutableNotificationContent()
+            content.title = "SEP SSH Agent notification test"
+            content.body = "This is a Time Sensitive test. No SSH key was used."
+            content.interruptionLevel = .timeSensitive
+            content.sound = .default
+            try await center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
         }
     }
 

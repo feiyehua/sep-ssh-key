@@ -54,6 +54,7 @@ final class NotificationDelegate: NSObject, UIApplicationDelegate, UNUserNotific
 
 private struct ApprovalView: View {
     @Environment(\.scenePhase) private var phase
+    @Environment(\.openURL) private var openURL
     @State private var identities: [Identity] = []
     @State private var request: Approval?
     @State private var context: LAContext?
@@ -66,6 +67,8 @@ private struct ApprovalView: View {
     @State private var status = "Connecting to the SSH agent."
     @State private var latestSigningError: String?
     @State private var presentedError: String?
+    @State private var notificationStatus = "Not checked."
+    @State private var checkingNotifications = false
 
     var body: some View {
         NavigationStack {
@@ -98,22 +101,22 @@ private struct ApprovalView: View {
                     if let latestSigningError {
                         Text(latestSigningError).foregroundStyle(.red).textSelection(.enabled)
                     }
-                    if identities.contains(where: { !$0.requiresVerification }) {
-                        Button("Check notification permissions") {
-                            Task {
-                                do {
-                                    try await Signer.checkNotifications(requestPermission: true)
-                                    status = "Time Sensitive notifications enabled."
-                                } catch { presentedError = error.localizedDescription }
-                            }
-                        }
-                    }
                     if let request, let identity = identities.first(where: { $0.blob == request.blob }), identity.requiresVerification {
                         Text(identity.comment).font(.headline)
                         Text(Data(SHA256.hash(data: request.data)).base64EncodedString())
                             .font(.footnote.monospaced())
                         Button("Sign with Face ID") { sign(identity, request: request) }.disabled(processing)
                         Button("Reject", role: .destructive) { finish(nil, status: "Request rejected.") }
+                    }
+                }
+                Section("Notifications") {
+                    Text(notificationStatus).textSelection(.enabled)
+                    Button("Request Notification Permission") { checkNotifications(requestPermission: true) }
+                        .disabled(checkingNotifications)
+                    Button("Send Time Sensitive Test") { checkNotifications(test: true) }
+                        .disabled(checkingNotifications)
+                    if let settings = URL(string: UIApplication.openNotificationSettingsURLString) {
+                        Button("Open Notification Settings") { openURL(settings) }
                     }
                 }
             }
@@ -158,9 +161,24 @@ private struct ApprovalView: View {
         .task(id: phase) {
             if phase == .active {
                 update { try Signer.export(Identity.load()) }
+                checkNotifications()
                 await poll()
             }
             if phase == .background { finish(nil, status: "Request canceled.") }
+        }
+    }
+
+    private func checkNotifications(requestPermission: Bool = false, test: Bool = false) {
+        guard !checkingNotifications else { return }
+        checkingNotifications = true
+        Task { @MainActor in
+            defer { checkingNotifications = false }
+            do {
+                try await Signer.checkNotifications(requestPermission: requestPermission, test: test)
+                notificationStatus = test ? "iOS accepted the Time Sensitive test notification." : "Time Sensitive notifications enabled."
+            } catch {
+                notificationStatus = error.localizedDescription
+            }
         }
     }
 
@@ -183,10 +201,7 @@ private struct ApprovalView: View {
                 try Signer.create(comment: remark, requiresVerification: verify)
                 identities = try Identity.load()
                 adding = false
-                if !verify {
-                    do { try await Signer.checkNotifications(requestPermission: true) }
-                    catch { presentedError = "Key created. \(error.localizedDescription)" }
-                }
+                if !verify { checkNotifications(requestPermission: true) }
             } catch {
                 adding = false
                 presentedError = "Could not create key: \(error.localizedDescription)"

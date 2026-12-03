@@ -2,6 +2,13 @@
 set -eu
 
 if [ "$1" = configure ]; then
-    /var/jb/usr/bin/uicache -p /var/jb/Applications/SEPSSHAgent.app
+    app=/var/jb/Applications/SEPSSHAgent.app
+    case "${2:-}" in
+        0.2.*|0.3.0|0.3.1|0.3.2|0.3.3|0.3.4)
+            # Refresh the system-app registration with the local notification declaration.
+            /var/jb/usr/bin/uicache -u "$app"
+            ;;
+    esac
+    /var/jb/usr/bin/uicache -p "$app"
     /var/jb/usr/bin/launchctl bootstrap system /var/jb/Library/LaunchDaemons/org.local.sepsshagent.daemon.plist
 fi
