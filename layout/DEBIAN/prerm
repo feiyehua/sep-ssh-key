@@ -3,7 +3,7 @@ set -eu
 
 case "$1" in
     remove|upgrade|deconfigure)
-        /var/jb/usr/bin/launchctl bootout system/org.local.sepsshagent.daemon 2>/dev/null || true
+        /var/jb/usr/bin/launchctl bootout system/com.feiyehua.sepsshagent.daemon 2>/dev/null || true
         ;;
 esac
 if [ "$1" = remove ]; then

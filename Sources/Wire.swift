@@ -4,7 +4,7 @@ import Foundation
 
 enum AgentPaths {
     static let directory = "/var/mobile/Library/SEPSSHAgent"
-    static let bundleID = "org.local.sepsshagent"
+    static let bundleID = "com.feiyehua.sepsshagent"
 
     static func prepareDirectory(_ path: String) throws {
         if mkdir(path, 0o700) != 0, errno != EEXIST { throw AgentError.system(errno) }

@@ -2,14 +2,14 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleIdentifier</key><string>org.local.sepsshagent</string>
+    <key>CFBundleIdentifier</key><string>com.feiyehua.sepsshagent</string>
     <key>CFBundleExecutable</key><string>SEPSSHAgent</string>
-    <key>CFBundleDisplayName</key><string>SSH 签名</string>
-    <key>CFBundleName</key><string>SEPSSHAgent</string>
+    <key>CFBundleDisplayName</key><string>SEP SSH Agent</string>
+    <key>CFBundleName</key><string>SEP SSH Agent</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
-    <key>CFBundleVersion</key><string>12</string>
-    <key>CFBundleShortVersionString</key><string>0.3.7</string>
+    <key>CFBundleVersion</key><string>14</string>
+    <key>CFBundleShortVersionString</key><string>0.4.0</string>
     <key>MinimumOSVersion</key><string>16.0</string>
     <key>LSRequiresIPhoneOS</key><true/>
     <key>SBAppUsesLocalNotifications</key><true/>
@@ -18,6 +18,6 @@
     <key>UIApplicationSceneManifest</key><dict>
         <key>UIApplicationSupportsMultipleScenes</key><false/>
     </dict>
-    <key>NSFaceIDUsageDescription</key><string>使用 Face ID 批准 Secure Enclave 的 SSH 签名操作。</string>
+    <key>NSFaceIDUsageDescription</key><string>Use Face ID to approve SSH signing with the Secure Enclave.</string>
 </dict>
 </plist>

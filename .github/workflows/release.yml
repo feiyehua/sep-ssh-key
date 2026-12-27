@@ -38,7 +38,7 @@ jobs:
       - name: Build and verify package
         run: |
           make package FINALPACKAGE=1
-          deb="packages/org.local.sepsshagent_${GITHUB_REF_NAME#v}_iphoneos-arm64.deb"
+          deb="packages/com.feiyehua.sepsshagent_${GITHUB_REF_NAME#v}_iphoneos-arm64.deb"
           dpkg-deb -c "$deb" | grep 'var/jb/usr/libexec/sepsshagentd$'
 
       - name: Publish GitHub Release

@@ -246,7 +246,7 @@ private func frontmostApplication() -> String? {
 #endif
 
 private func listen(_ socket: UnixSocket, capacity: Int, handler: @escaping (UnixSocket) throws -> Void) -> DispatchSourceRead {
-    let queue = DispatchQueue(label: "org.local.sepsshagent.accept")
+    let queue = DispatchQueue(label: "com.feiyehua.sepsshagent.accept")
     let source = DispatchSource.makeReadSource(fileDescriptor: socket.fd, queue: queue)
     let slots = DispatchSemaphore(value: capacity)
     source.setEventHandler {

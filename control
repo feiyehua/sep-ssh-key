@@ -1,6 +1,6 @@
-Package: org.local.sepsshagent
+Package: com.feiyehua.sepsshagent
 Name: SEP SSH Agent
-Version: 0.3.7
+Version: 0.4.0
 Architecture: iphoneos-arm64
 Description: Secure Enclave SSH key and OpenSSH agent for rootless iOS.
 Maintainer: SEP SSH Agent

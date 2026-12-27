@@ -10,5 +10,5 @@ if [ "$1" = configure ]; then
             ;;
     esac
     /var/jb/usr/bin/uicache -p "$app"
-    /var/jb/usr/bin/launchctl bootstrap system /var/jb/Library/LaunchDaemons/org.local.sepsshagent.daemon.plist
+    /var/jb/usr/bin/launchctl bootstrap system /var/jb/Library/LaunchDaemons/com.feiyehua.sepsshagent.daemon.plist
 fi
