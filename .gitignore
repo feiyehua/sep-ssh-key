@@ -1,3 +1,4 @@
 .build/
 .theos/
 packages/
+.DS_Store
