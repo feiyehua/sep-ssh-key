@@ -12,9 +12,11 @@ make package FINALPACKAGE=1
 
 Remove the old TrollStore prototype first if it is installed, to avoid two apps registering the same bundle ID. Open the resulting `.deb` in Sileo. The package registers the app and starts the agent; no separate installation or terminal app is required. `make ipa FINALPACKAGE=1` is available for testing App launch and key creation in TrollStore only; it does not install the `launchd` service. Do not install both packages together.
 
-Open SEP SSH Agent and tap **Add SSH Key**. Choose P-256 (default) or P-384, a comment, and whether to require Face ID. The signing policy cannot be changed after creation. Long-press a key to edit its comment, copy the public key, or delete it. Upgrades retain the existing P-256 key and its Face ID policy.
+Open SEP SSH Agent and tap **Add SSH Key**. Choose P-256 (default) or P-384, a comment, and whether to require Face ID. The signing policy cannot be changed after creation. Long-press a key to edit its comment, copy the OpenSSH public key (**Copy Public Key**) or its absolute file path (**Copy Public Key Path**), or delete it. Upgrades retain the existing P-256 key and its Face ID policy.
 
 P-384 uses Security.framework with the Secure Enclave token and ECDSA/SHA-384, following [Secretive’s implementation](https://github.com/maxgoedjen/Secretive/blob/4a5439939ac42916ed1470f2c5a236a11737004a/Sources/Packages/Sources/SecureEnclaveSecretKit/BackportP384.swift). Each key has a unique application tag for lookup. Support depends on the device and iOS version. If creation fails, the app reports the error and never substitutes a software key. Existing P-256 keys cannot be converted. Add the new public key to your server before retiring an old key.
+
+The **SSH agent** section displays the full `SSH_AUTH_SOCK` path. Long-press it to copy the path.
 
 Use any existing terminal that runs the device's OpenSSH as `mobile` and can access the local Unix socket:
 

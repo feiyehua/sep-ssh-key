@@ -84,11 +84,15 @@ private struct ApprovalView: View {
                             Text(identity.algorithm.name + " (Secure Enclave)").font(.subheadline)
                             Text(identity.requiresVerification ? "Face ID required" : "Direct signing · Time Sensitive alerts")
                                 .font(.caption).foregroundStyle(.secondary)
-                            Text(identity.fingerprint).font(.footnote.monospaced()).textSelection(.enabled)
-                            Text(identity.exportURL.lastPathComponent).font(.caption.monospaced()).textSelection(.enabled)
+                            Text(identity.fingerprint).font(.footnote.monospaced())
+                            Text(identity.exportURL.lastPathComponent).font(.caption.monospaced())
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                         .contextMenu {
                             Button("Copy Public Key") { UIPasteboard.general.string = identity.authorizedKey }
+                            Button("Copy Public Key Path") { UIPasteboard.general.string = identity.exportURL.path }
+                            Divider()
                             Button("Edit Comment") { comment = identity.comment; editing = identity }
                             Button("Delete Key", role: .destructive) { removing = identity }
                         }
@@ -102,6 +106,18 @@ private struct ApprovalView: View {
                     .disabled(identities.count >= Identity.limit)
                 }
                 Section("SSH agent") {
+                    let socketPath = AgentPaths.socket("agent")
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("SSH_AUTH_SOCK").font(.subheadline)
+                        Text(socketPath)
+                            .font(.footnote.monospaced())
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .contextMenu {
+                        Button("Copy Socket Path") { UIPasteboard.general.string = socketPath }
+                    }
                     Text(status)
                     if let latestSigningError {
                         Text(latestSigningError).foregroundStyle(.red).textSelection(.enabled)
