@@ -41,10 +41,16 @@ jobs:
           deb="packages/com.feiyehua.sepsshagent_${GITHUB_REF_NAME#v}_iphoneos-arm64.deb"
           dpkg-deb -c "$deb" | grep 'var/jb/usr/libexec/sepsshagentd$'
 
+      - name: Generate and verify checksums
+        working-directory: packages
+        run: |
+          shasum -a 256 *.deb > SHA256SUMS
+          shasum -a 256 -c SHA256SUMS
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" packages/*.deb \
+          gh release create "$GITHUB_REF_NAME" packages/*.deb packages/SHA256SUMS \
             --verify-tag --title "SEP SSH Agent $GITHUB_REF_NAME" --generate-notes \
             --notes 'Install the .deb with Sileo on rootless iOS 16+ for the app and SSH agent service.'
