@@ -37,6 +37,11 @@ enum AgentPaths {
 
 enum KeyAlgorithm: String, Codable, Sendable {
     case p256 = "ecdsa-sha2-nistp256"
+    case p384 = "ecdsa-sha2-nistp384"
+
+    var name: String { self == .p256 ? "P-256" : "P-384" }
+    var curve: String { self == .p256 ? "nistp256" : "nistp384" }
+    var componentSize: Int { self == .p256 ? 32 : 48 }
 }
 
 struct Identity: Codable, Identifiable, Sendable {
@@ -65,8 +70,8 @@ struct Identity: Codable, Identifiable, Sendable {
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             guard let line = try? String(contentsOf: AgentPaths.publicKey(in: directory), encoding: .utf8) else { return [] }
             let fields = line.split(whereSeparator: \.isWhitespace)
-            guard fields.count >= 2, fields[0] == Wire.algorithm,
-                  let blob = Data(base64Encoded: String(fields[1])), (try? Wire.publicKey(from: blob)) != nil else {
+            guard fields.count >= 2, fields[0] == KeyAlgorithm.p256.rawValue,
+                  let blob = Data(base64Encoded: String(fields[1])), (try? P256.Signing.PublicKey(x963Representation: Wire.point(from: blob, algorithm: .p256))) != nil else {
                 throw AgentError.badPacket
             }
             return [Self(id: "ssh-p256", algorithm: .p256, requiresVerification: true, blob: blob, comment: Wire.comment)]
@@ -84,7 +89,6 @@ enum AgentError: Error {
 
 enum Wire {
     static let maxPacket = 256 * 1024
-    static let algorithm = "ecdsa-sha2-nistp256"
     static let comment = "iphone-secure-enclave"
     static let failure = Data([5])
 
@@ -101,35 +105,51 @@ enum Wire {
     }
 
     static func keyBlob(_ publicKey: P256.Signing.PublicKey) -> Data {
-        string(algorithm) + string("nistp256") + string(publicKey.x963Representation)
+        keyBlob(.p256, point: publicKey.x963Representation)
     }
 
-    static func publicKey(from blob: Data) throws -> P256.Signing.PublicKey {
+    static func keyBlob(_ publicKey: P384.Signing.PublicKey) -> Data {
+        keyBlob(.p384, point: publicKey.x963Representation)
+    }
+
+    private static func keyBlob(_ algorithm: KeyAlgorithm, point: Data) -> Data {
+        string(algorithm.rawValue) + string(algorithm.curve) + string(point)
+    }
+
+    static func point(from blob: Data, algorithm: KeyAlgorithm) throws -> Data {
         var reader = PacketReader(blob)
-        guard try reader.string() == Data(algorithm.utf8),
-              try reader.string() == Data("nistp256".utf8) else { throw AgentError.badPacket }
-        let key = try P256.Signing.PublicKey(x963Representation: reader.string())
-        guard reader.isEmpty, keyBlob(key) == blob else { throw AgentError.badPacket }
-        return key
+        guard try reader.string() == Data(algorithm.rawValue.utf8),
+              try reader.string() == Data(algorithm.curve.utf8) else { throw AgentError.badPacket }
+        let point = try reader.string()
+        guard reader.isEmpty, point.first == 4, point.count == 1 + 2 * algorithm.componentSize else {
+            throw AgentError.badPacket
+        }
+        return point
     }
 
-    static func signatureReply(_ signature: P256.Signing.ECDSASignature) -> Data {
+    static func verifiedReply(_ raw: Data, for data: Data, identity: Identity) throws -> Data {
+        let algorithm = identity.algorithm
+        let point = try point(from: identity.blob, algorithm: algorithm)
+        switch algorithm {
+        case .p256:
+            let key = try P256.Signing.PublicKey(x963Representation: point)
+            let signature = try P256.Signing.ECDSASignature(rawRepresentation: raw)
+            guard key.isValidSignature(signature, for: data) else { throw AgentError.badPacket }
+        case .p384:
+            let key = try P384.Signing.PublicKey(x963Representation: point)
+            let signature = try P384.Signing.ECDSASignature(rawRepresentation: raw)
+            guard key.isValidSignature(signature, for: data) else { throw AgentError.badPacket }
+        }
+
         func mpint(_ bytes: Data.SubSequence) -> Data {
             let magnitude = Data(bytes.drop(while: { $0 == 0 }))
             let prefix = (magnitude.first ?? 0) >= 128 ? Data([0]) : Data()
             return string(prefix + magnitude)
         }
 
-        let raw = signature.rawRepresentation
-        let components = mpint(raw.prefix(32)) + mpint(raw.suffix(32))
-        return Data([14]) + string(string(algorithm) + string(components))
-    }
-
-    static func verifiedReply(_ raw: Data, for data: Data, identity: Identity) throws -> Data {
-        let key = try publicKey(from: identity.blob)
-        let signature = try P256.Signing.ECDSASignature(rawRepresentation: raw)
-        guard key.isValidSignature(signature, for: data) else { throw AgentError.badPacket }
-        return signatureReply(signature)
+        let size = algorithm.componentSize
+        let components = mpint(raw.prefix(size)) + mpint(raw.suffix(size))
+        return Data([14]) + string(string(algorithm.rawValue) + string(components))
     }
 }
 

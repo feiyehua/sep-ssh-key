@@ -165,7 +165,7 @@ private final class Agent: @unchecked Sendable {
         try socket.writePacket(header + request.data,
                                until: handshake)
         let reply = try socket.readPacket(until: request.deadline)
-        if reply.count == 65, reply.first == 1 {
+        if reply.count == 1 + 2 * request.identity.algorithm.componentSize, reply.first == 1 {
             signature = Data(reply.dropFirst())
         }
         rejected = reply == Data([2])

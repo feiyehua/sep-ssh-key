@@ -65,6 +65,7 @@ private struct ApprovalView: View {
     @State private var editing: Identity?
     @State private var removing: Identity?
     @State private var comment = ""
+    @State private var algorithm: KeyAlgorithm = .p256
     @State private var requiresVerification = true
     @State private var status = "Connecting to the SSH agent."
     @State private var latestSigningError: String?
@@ -80,7 +81,7 @@ private struct ApprovalView: View {
                     ForEach(identities) { identity in
                         VStack(alignment: .leading, spacing: 6) {
                             Text(identity.comment).font(.headline)
-                            Text("P-256 (Secure Enclave)").font(.subheadline)
+                            Text(identity.algorithm.name + " (Secure Enclave)").font(.subheadline)
                             Text(identity.requiresVerification ? "Face ID required" : "Direct signing · Time Sensitive alerts")
                                 .font(.caption).foregroundStyle(.secondary)
                             Text(identity.fingerprint).font(.footnote.monospaced()).textSelection(.enabled)
@@ -94,6 +95,7 @@ private struct ApprovalView: View {
                     }
                     Button("Add SSH Key") {
                         comment = ""
+                        algorithm = .p256
                         requiresVerification = true
                         adding = true
                     }
@@ -125,7 +127,13 @@ private struct ApprovalView: View {
             NavigationStack {
                 Form {
                     TextField("Comment", text: $comment)
-                    LabeledContent("Algorithm", value: "P-256 (Secure Enclave)")
+                    Picker("Secure Enclave", selection: $algorithm) {
+                        Text("P-256").tag(KeyAlgorithm.p256)
+                        Text("P-384").tag(KeyAlgorithm.p384)
+                    }
+                    if algorithm == .p384 {
+                        Text("P-384 requires device and iOS support.").font(.footnote)
+                    }
                     Toggle("Require Face ID", isOn: $requiresVerification)
                     if !requiresVerification {
                         Text("Anyone with access to the agent socket can use this key. Each signature requires a Time Sensitive notification.")
@@ -227,11 +235,12 @@ private struct ApprovalView: View {
     private func create() {
         let remark = comment
         let verify = requiresVerification
+        let selected = algorithm
         processing = true
         Task { @MainActor in
             defer { processing = false }
             do {
-                try Signer.create(comment: remark, requiresVerification: verify)
+                try Signer.create(comment: remark, algorithm: selected, requiresVerification: verify)
                 identities = try Identity.load()
                 adding = false
                 if !verify { checkNotifications(requestPermission: true) }

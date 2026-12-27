@@ -8,6 +8,7 @@ enum Signer {
     enum Failure: LocalizedError {
         case secureEnclaveUnavailable, keyLimit, missingKey, notificationSettings(String)
         case keychain(OSStatus)
+        case p384Creation(String)
 
         var errorDescription: String? {
             switch self {
@@ -15,6 +16,8 @@ enum Signer {
             case .keyLimit: return "The agent supports up to \(Identity.limit) keys."
             case .missingKey: return "The selected key no longer exists."
             case .notificationSettings(let message): return message
+            case .p384Creation(let reason):
+                return "Secure Enclave could not create a P-384 key. This device or iOS version may not support it. " + reason
             case .keychain(let status): return "Keychain error (\(status))."
             }
         }
@@ -27,7 +30,7 @@ enum Signer {
          kSecAttrAccount as String: id]
     }
 
-    static func create(comment: String, requiresVerification: Bool) throws {
+    static func create(comment: String, algorithm: KeyAlgorithm, requiresVerification: Bool) throws {
         var identities = try Identity.load()
         guard identities.count < Identity.limit else { throw Failure.keyLimit }
         guard SecureEnclave.isAvailable else { throw Failure.secureEnclaveUnavailable }
@@ -40,16 +43,73 @@ enum Signer {
             throw Failure.missingKey
         }
 
-        let key = try SecureEnclave.P256.Signing.PrivateKey(accessControl: control)
-        var item = query(id)
-        item[kSecValueData as String] = key.dataRepresentation
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly
-        let status = SecItemAdd(item as CFDictionary, nil)
-        guard status == errSecSuccess else { throw Failure.keychain(status) }
-        identities.append(Identity(id: id, algorithm: .p256, requiresVerification: requiresVerification,
-                                   blob: Wire.keyBlob(key.publicKey), comment: clean(comment, fallback: Wire.comment)))
+        let blob: Data
+        switch algorithm {
+        case .p256:
+            let key = try SecureEnclave.P256.Signing.PrivateKey(accessControl: control)
+            var item = query(id)
+            item[kSecValueData as String] = key.dataRepresentation
+            item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly
+            let status = SecItemAdd(item as CFDictionary, nil)
+            guard status == errSecSuccess else { throw Failure.keychain(status) }
+            blob = Wire.keyBlob(key.publicKey)
+        case .p384:
+            blob = try createP384(id, control: control)
+        }
+        let identity = Identity(id: id, algorithm: algorithm, requiresVerification: requiresVerification,
+                                blob: blob, comment: clean(comment, fallback: Wire.comment))
+        identities.append(identity)
         do { try save(identities) } catch {
-            SecItemDelete(query(id) as CFDictionary)
+            SecItemDelete(storageQuery(identity) as CFDictionary)
+            try? FileManager.default.removeItem(at: identity.exportURL)
+            throw error
+        }
+    }
+
+    // Like Secretive's BackportP384, use a permanent Secure Enclave SecKey.
+    // A unique application tag lets both processes locate it without private token attributes.
+    private static func tag(_ id: String) -> Data {
+        Data((AgentPaths.bundleID + "." + id).utf8)
+    }
+
+    private static func storageQuery(_ identity: Identity) -> [String: Any] {
+        switch identity.algorithm {
+        case .p256: return query(identity.id)
+        case .p384:
+            return [kSecClass as String: kSecClassKey,
+                    kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
+                    kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+                    kSecAttrAccessGroup as String: AgentPaths.bundleID,
+                    kSecAttrApplicationTag as String: tag(identity.id)]
+        }
+    }
+
+    private static func createP384(_ id: String, control: SecAccessControl) throws -> Data {
+        let privateAttrs: [String: Any] = [
+            kSecAttrIsPermanent as String: true,
+            kSecAttrAccessControl as String: control,
+            kSecAttrAccessGroup as String: AgentPaths.bundleID,
+            kSecAttrApplicationTag as String: tag(id)
+        ]
+        let attrs: [String: Any] = [
+            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrKeySizeInBits as String: 384,
+            kSecAttrTokenID as String: kSecAttrTokenIDSecureEnclave,
+            kSecPrivateKeyAttrs as String: privateAttrs
+        ]
+        var error: Unmanaged<CFError>?
+        guard let key = SecKeyCreateRandomKey(attrs as CFDictionary, &error) else {
+            throw Failure.p384Creation(error?.takeRetainedValue().localizedDescription ?? "")
+        }
+        do {
+            guard let pub = SecKeyCopyPublicKey(key),
+                  let point = SecKeyCopyExternalRepresentation(pub, &error) else {
+                if let error { throw error.takeRetainedValue() }
+                throw Failure.missingKey
+            }
+            return Wire.keyBlob(try P384.Signing.PublicKey(x963Representation: point as Data))
+        } catch {
+            SecItemDelete([kSecValueRef: key] as CFDictionary)
             throw error
         }
     }
@@ -70,7 +130,7 @@ enum Signer {
         let identities = try Identity.load()
         guard let identity = identities.first(where: { $0.id == id }) else { throw Failure.missingKey }
         try save(identities.filter { $0.id != id })
-        let status = SecItemDelete(query(id) as CFDictionary)
+        let status = SecItemDelete(storageQuery(identity) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             try save(identities)
             throw Failure.keychain(status)
@@ -98,8 +158,9 @@ enum Signer {
 
     static func sign(_ data: Data, with identity: Identity, context: LAContext?) throws -> Data {
         guard !identity.requiresVerification || context != nil else { throw Failure.missingKey }
-        var request = query(identity.id)
-        request[kSecReturnData as String] = true
+        var request = storageQuery(identity)
+        let resultType = identity.algorithm == .p384 ? kSecReturnRef : kSecReturnData
+        request[resultType as String] = true
         if let context {
             request[kSecUseAuthenticationContext as String] = context
         } else {
@@ -110,6 +171,19 @@ enum Signer {
         var value: CFTypeRef?
         let status = SecItemCopyMatching(request as CFDictionary, &value)
         guard status == errSecSuccess else { throw Failure.keychain(status) }
+        if identity.algorithm == .p384 {
+            guard let value, CFGetTypeID(value) == SecKeyGetTypeID() else { throw Failure.missingKey }
+            let key = value as! SecKey
+            guard let attrs = SecKeyCopyAttributes(key) as? [String: Any],
+                  attrs[kSecAttrTokenID as String] as? String == kSecAttrTokenIDSecureEnclave as String,
+                  attrs[kSecAttrKeySizeInBits as String] as? Int == 384 else { throw Failure.missingKey }
+            var error: Unmanaged<CFError>?
+            guard let der = SecKeyCreateSignature(key, .ecdsaSignatureMessageX962SHA384, data as CFData, &error) else {
+                if let error { throw error.takeRetainedValue() }
+                throw Failure.missingKey
+            }
+            return try P384.Signing.ECDSASignature(derRepresentation: der as Data).rawRepresentation
+        }
         guard let bytes = value as? Data else { throw Failure.missingKey }
 
         let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: bytes,

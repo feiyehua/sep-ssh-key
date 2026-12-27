@@ -13,10 +13,13 @@ enum AgentSmoke {
         defer { daemon.terminate(); daemon.waitUntilExit() }
 
         let p256 = P256.Signing.PrivateKey()
+        let p384 = P384.Signing.PrivateKey()
         let second = P256.Signing.PrivateKey()
         let keys = [
             Identity(id: "p256", algorithm: .p256, requiresVerification: true,
                      blob: Wire.keyBlob(p256.publicKey), comment: "P256 test"),
+            Identity(id: "p384", algorithm: .p384, requiresVerification: true,
+                     blob: Wire.keyBlob(p384.publicKey), comment: "P384 test"),
             Identity(id: "p256-direct", algorithm: .p256, requiresVerification: false,
                      blob: Wire.keyBlob(second.publicKey), comment: "P256 direct test")
         ]
@@ -73,7 +76,11 @@ enum AgentSmoke {
                       source.contains("(PID \(getpid()))") else {
                     throw AgentError.badPacket
                 }
-                let raw = try p256.signature(for: reader.rest).rawRepresentation
+                let raw: Data
+                switch key.algorithm {
+                case .p256: raw = try p256.signature(for: reader.rest).rawRepresentation
+                case .p384: raw = try p384.signature(for: reader.rest).rawRepresentation
+                }
                 try socket.writePacket(Data([1]) + raw, until: deadline)
                 claimed = true
                 break
